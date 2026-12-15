@@ -16,7 +16,7 @@ namespace vid {
 
 static std::string tool_path(const char* name) {
     std::string base = plat::exe_dir();
-    const char* sub[] = {"bin/", "", "tools/"};
+    const char* sub[] = {"mpv/", "bin/", "", "tools/"};
     for (int i = 0; i < 3; i++) {
         std::string p = base + "/" + sub[i] + name;
         if (GetFileAttributesA(p.c_str()) != INVALID_FILE_ATTRIBUTES) return p;

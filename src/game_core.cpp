@@ -5,8 +5,24 @@
 #include "platform.h"
 #include "video.h"
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
+
+// small log next to the settings, so a failure on a machine I cannot test is
+// at least diagnosable afterwards
+static void plog(const char* fmt, ...) {
+    static std::string path;
+    if (path.empty()) path = plat::save_dir() + "/pulse.log";
+    FILE* f = fopen(path.c_str(), "ab");
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
 
 static const u32 LANE_COL[4] = {rgb(255, 62, 148), rgb(58, 196, 255), rgb(140, 240, 92), rgb(255, 172, 56)};
 
@@ -659,11 +675,15 @@ void Game::start_youtube() {
     video_child = plat::create_child(px, py, pw, ph);
     if (!video_child || !vid::player_start(video_child, job.mp4, settings.volume)) {
         std::string why = vid::player_last_error();
+        plog("video failed: %s", why.c_str());
         stop_video();
-        url_status = "the video player did not start: " + why;
-        state = ST_URL;
+        // still playable: the WAV is already open, so run it audio-only
+        url_status = "video failed (" + why + "), playing the audio only";
+        video_active = false;
+        begin_play();
         return;
     }
+    plog("video ok: %s", job.mp4.c_str());
     begin_play();
 }
 
