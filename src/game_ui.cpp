@@ -2,6 +2,7 @@
 #include "game.h"
 #include "gfx.h"
 #include "platform.h"
+#include "video.h"
 
 static u32 dim(u32 c, float t) { return mix(c, rgb(10, 8, 18), t); }
 
@@ -103,10 +104,40 @@ void Game::draw_menu(Frame& fb) {
 
     // footer hints
     gfx::text(fb, (int)(60 * scale), (int)(H - 26 * scale), 18 * scale, rgba(150, 145, 190, 200), 0,
-              "arrows / D F J K hit   -   ESC quit   -   R rescan songs   -   mouse works too");
+              "arrows / D F J K hit   -   Y YouTube link   -   ESC quit   -   R rescan songs   -   mouse works too");
     if (!status_msg.empty() && plat::now() < status_until) {
         gfx::text(fb, W / 2, (int)(H - 58 * scale), 18 * scale, rgb(255, 200, 120), 1, status_msg.c_str());
     }
+}
+
+void Game::draw_url(Frame& fb) {
+    gfx::grad_v(fb, 0, 0, W, H, rgb(26, 15, 50), rgb(6, 5, 16));
+    gfx::glow(fb, W * 0.5f, H * 0.30f, H * 0.6f, rgb(200, 40, 60), 0.14f);
+    gfx::text_out(fb, (int)(60 * scale), (int)(90 * scale), 44 * scale, rgb(255, 255, 255), rgb(60, 20, 30), 3, 0,
+                  "YOUTUBE");
+    int x = (int)(60 * scale);
+    int y = (int)(180 * scale);
+    gfx::text(fb, x, y, 18 * scale, rgba(210, 205, 245, 230), 0,
+              "1. Copy a YouTube link (any video with music in it).");
+    gfx::text(fb, x, y + (int)(28 * scale), 18 * scale, rgba(210, 205, 245, 230), 0,
+              "2. Press V here, or Y in the menu, to paste it.");
+    gfx::text(fb, x, y + (int)(56 * scale), 18 * scale, rgba(210, 205, 245, 230), 0,
+              "3. ENTER downloads it, reads the audio, charts it and plays it with the video.");
+    int bx = x, by = y + (int)(90 * scale), bw = (int)(W * 0.72f);
+    gfx::rect_round(fb, bx - 10, by - (int)(30 * scale), bw + 20, (int)(62 * scale), (int)(10 * scale),
+                    rgba(255, 255, 255, 18));
+    if (url_text.empty())
+        gfx::text(fb, bx, by, 18 * scale, rgba(160, 155, 200, 220), 0, "(clipboard is empty - copy a link first)");
+    else
+        gfx::text(fb, bx, by, 18 * scale, rgb(255, 255, 255), 0, url_text.c_str());
+    if (!url_status.empty())
+        gfx::text(fb, x, by + (int)(60 * scale), 18 * scale, rgb(255, 190, 120), 0, url_status.c_str());
+    gfx::text(fb, x, (int)(H * 0.62f), 18 * scale, rgba(180, 175, 220, 220), 0,
+              "Needs yt-dlp.exe and mpv.exe next to PULSE.exe (or in a bin folder).");
+    gfx::text(fb, x, (int)(H * 0.66f), 18 * scale, rgba(180, 175, 220, 220), 0,
+              "Downloads are cached, so the same link plays instantly next time.");
+    gfx::text(fb, x, (int)(H - 40 * scale), 18 * scale, rgba(160, 155, 200, 200), 0,
+              "ENTER  download and play     V  paste     ESC  back");
 }
 
 void Game::draw_loading(Frame& fb) {

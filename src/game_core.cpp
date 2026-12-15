@@ -3,6 +3,7 @@
 #include "gfx.h"
 #include "keys.h"
 #include "platform.h"
+#include "video.h"
 
 #include <cstdio>
 #include <cstring>
@@ -46,6 +47,11 @@ void Game::resize(int w, int h) {
     H = h;
     layout(nullptr);
     build_stage();
+    if (video_child) {
+        int px, py, pw, ph;
+        panel(px, py, pw, ph);
+        plat::move_child(video_child, px, py, pw, ph);
+    }
 }
 
 void Game::layout(Frame* fb) {
@@ -57,6 +63,13 @@ void Game::layout(Frame* fb) {
     oppCx = W * 0.245f;
     receptorY = H * 0.135f;
     pps = (float)H * 0.60f * (float)settings.scroll_speed;
+}
+
+void Game::panel(int& px, int& py, int& pw, int& ph) const {
+    px = (int)(W * 0.5f - W * 0.095f);
+    pw = (int)(W * 0.19f);
+    py = (int)(H * 0.16f);
+    ph = (int)(H * 0.44f);
 }
 
 // ---------------------------------------------------------------- songs
@@ -178,20 +191,32 @@ void Game::begin_play() {
     for (int i = 0; i < 4; i++) lane_flash[i] = opp_flash[i] = 0;
     song_time = 0;
     playing = true;
-    plat::audio_volume(settings.volume);
-    plat::audio_play(0.0);
+    if (!video_active) {
+        plat::audio_volume(settings.volume);
+        plat::audio_play(0.0);
+    }
     state = ST_PLAY;
 }
 
 void Game::restart() {
     plat::audio_stop();
+    if (video_active) {
+        stop_video();
+        video_active = true;
+        int px, py, pw, ph;
+        panel(px, py, pw, ph);
+        video_child = plat::create_child(px, py, pw, ph);
+        if (video_child) vid::player_start(video_child, job.mp4, settings.volume);
+        last_video_pos = 0;
+    }
     begin_play();
 }
 
 void Game::finish_song(bool fail) {
     playing = false;
     failed = fail;
-    plat::audio_stop();
+    if (video_active) vid::player_pause(true);
+    else plat::audio_stop();
     state = ST_RESULTS;
 }
 
@@ -266,7 +291,14 @@ void Game::update(double dt) {
 }
 
 void Game::update_play(double dt) {
-    double t = plat::audio_pos() - settings.offset_ms / 1000.0;
+    double t;
+    if (video_active) {
+        double vp = vid::player_pos();
+        if (vp >= 0) last_video_pos = vp;
+        t = last_video_pos - settings.offset_ms / 1000.0;
+    } else {
+        t = plat::audio_pos() - settings.offset_ms / 1000.0;
+    }
     if (t < 0) t = 0;
     song_time = t;
     beat_pulse = std::max(0.f, beat_pulse - (float)dt * 4.5f);
@@ -315,7 +347,8 @@ void Game::key_down(int vk) {
     if (state == ST_PLAY) {
         if (vk == KEY_ESC) {
             playing = false;
-            plat::audio_pause(true);
+            if (video_active) vid::player_pause(true);
+            else plat::audio_pause(true);
             state = ST_PAUSE;
             return;
         }
@@ -330,17 +363,20 @@ void Game::key_down(int vk) {
         if (vk == KEY_ESC || vk == KEY_ENTER || vk == KEY_SPACE) {
             state = ST_PLAY;
             playing = true;
-            plat::audio_pause(false);
+            if (video_active) vid::player_pause(false);
+            else plat::audio_pause(false);
         } else if (vk == KEY_R) {
             restart();
         } else if (vk == KEY_Q) {
             plat::audio_stop();
+            stop_video();
             state = ST_MENU;
         }
         return;
     }
     if (state == ST_RESULTS) {
         if (vk == KEY_ENTER) {
+            stop_video();
             state = ST_MENU;
         } else if (vk == KEY_R) {
             restart();
@@ -368,6 +404,16 @@ void Game::key_down(int vk) {
         }
         return;
     }
+    if (state == ST_URL) {
+        if (vk == KEY_ENTER) start_youtube();
+        else if (vk == KEY_ESC) {
+            url_status.clear();
+            state = ST_MENU;
+        } else if (vk == KEY_V) {
+            url_text = plat::clipboard_text();
+        }
+        return;
+    }
     if (state == ST_HELP) {
         if (vk == KEY_ESC || vk == KEY_H || vk == KEY_ENTER) state = ST_MENU;
         return;
@@ -382,6 +428,11 @@ void Game::key_down(int vk) {
         }
         if (vk == KEY_S) state = ST_SETTINGS;
         if (vk == KEY_H) state = ST_HELP;
+        if (vk == KEY_Y) {
+            url_text = plat::clipboard_text();
+            url_status.clear();
+            state = ST_URL;
+        }
         if (vk == KEY_R) scan_songs();
         if (vk == KEY_ESC) quit = true;
     }
@@ -529,6 +580,91 @@ void Game::add_popup(const char* text, u32 col) {
     p.maxlife = p.life = 0.55f;
     p.col = col;
     popups.push_back(p);
+}
+
+void Game::stop_video() {
+    if (video_child) {
+        vid::player_stop();
+        plat::destroy_child(video_child);
+        video_child = nullptr;
+    }
+    video_active = false;
+    last_video_pos = 0;
+}
+
+void Game::start_youtube() {
+    if (url_text.empty()) {
+        url_status = "paste a YouTube link first (Ctrl+V in the menu)";
+        return;
+    }
+    std::string detail;
+    if (!vid::tools_present(detail)) {
+        url_status = detail;
+        return;
+    }
+    state = ST_LOADING;
+    load_progress = 0.02f;
+    load_msg = "contacting YouTube";
+    if (yield_hook) yield_hook(*this);
+    std::string cache = plat::save_dir() + "/videos";
+    VideoJob j;
+    bool ok = vid::fetch(url_text, cache, j, [this](const std::string& msg, float p) {
+        load_msg = msg;
+        load_progress = 0.02f + 0.60f * p;
+        if (yield_hook) yield_hook(*this);
+    });
+    if (!ok) {
+        url_status = j.err.empty() ? std::string("download failed") : j.err;
+        state = ST_URL;
+        return;
+    }
+    job = j;
+    load_msg = "opening the audio track";
+    load_progress = 0.68f;
+    if (yield_hook) yield_hook(*this);
+    std::string err;
+    if (!plat::audio_open(job.wav, err)) {
+        url_status = "could not read the downloaded audio: " + err;
+        state = ST_URL;
+        return;
+    }
+    const AudioData& ad = plat::audio_data();
+    std::string apath = plat::save_dir() + "/charts/" + (job.id.empty() ? std::string("video") : job.id) + ".panalysis";
+    plat::make_dir(plat::save_dir() + "/charts");
+    Analysis a;
+    if (!load_analysis(apath, a) || fabs(a.duration - ad.duration) > 1.0) {
+        a = analyze_audio(ad.mono, ad.sr, [this](float p, const char* msg) {
+            load_progress = 0.68f + 0.30f * p;
+            if (msg) load_msg = msg;
+            if (yield_hook) yield_hook(*this);
+        });
+        if (a.onsets.empty()) {
+            url_status = "could not find beats in that video";
+            state = ST_URL;
+            return;
+        }
+        save_analysis(apath, a);
+    }
+    chart = build_chart(a, settings.difficulty);
+    if (chart.player.size() < 8) {
+        url_status = "that chart came out too sparse to play";
+        state = ST_URL;
+        return;
+    }
+    song_title = job.title;
+    build_stage();
+    video_active = true;
+    int px, py, pw, ph;
+    panel(px, py, pw, ph);
+    video_child = plat::create_child(px, py, pw, ph);
+    if (!video_child || !vid::player_start(video_child, job.mp4, settings.volume)) {
+        std::string why = vid::player_last_error();
+        stop_video();
+        url_status = "the video player did not start: " + why;
+        state = ST_URL;
+        return;
+    }
+    begin_play();
 }
 
 std::string Game::stats_line() const {

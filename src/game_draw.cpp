@@ -278,15 +278,26 @@ void Game::draw_hud(Frame& fb) {
 
 int g_skip_mask = 0;  // debug: bitmask of draw sections to skip
 
+void Game::draw_video_frame(Frame& fb) {
+    int px, py, pw, ph;
+    panel(px, py, pw, ph);
+    gfx::rect(fb, px - 6, py - 6, pw + 12, 6, rgb(24, 18, 40));
+    gfx::rect(fb, px - 6, py + ph, pw + 12, 6, rgb(24, 18, 40));
+    gfx::rect(fb, px - 6, py - 6, 6, ph + 12, rgb(24, 18, 40));
+    gfx::rect(fb, px + pw, py - 6, 6, ph + 12, rgb(24, 18, 40));
+}
+
 void Game::draw(Frame& fb) {
     switch (state) {
         case ST_MENU: draw_menu(fb); break;
         case ST_LOADING: draw_loading(fb); break;
         case ST_SETTINGS: draw_settings(fb); break;
         case ST_HELP: draw_help(fb); break;
+        case ST_URL: draw_url(fb); break;
         case ST_RESULTS: draw_results(fb); break;
         case ST_PAUSE:
             draw_stage(fb);
+            if (video_active) draw_video_frame(fb);
             draw_lanes(fb, false);
             draw_lanes(fb, true);
             draw_notes(fb);
@@ -297,7 +308,8 @@ void Game::draw(Frame& fb) {
         case ST_PLAY:
         default:
             draw_stage(fb);
-            if (!(g_skip_mask & 1)) draw_center_panel(fb, song_time);
+            if (video_active) draw_video_frame(fb);
+            else if (!(g_skip_mask & 1)) draw_center_panel(fb, song_time);
             draw_lanes(fb, false);
             draw_lanes(fb, true);
             if (!(g_skip_mask & 2)) draw_notes(fb);

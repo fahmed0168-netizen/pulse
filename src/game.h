@@ -2,6 +2,7 @@
 #pragma once
 #include "chart.h"
 #include "core.h"
+#include "video.h"
 #include <string>
 #include <vector>
 
@@ -43,6 +44,7 @@ struct Popup {
 
 enum GameState {
     ST_MENU = 0,
+    ST_URL,
     ST_LOADING,
     ST_PLAY,
     ST_PAUSE,
@@ -68,6 +70,7 @@ public:
     // set by the host so the loading screen can be presented while analysing
     void (*yield_hook)(Game&) = nullptr;
 
+    void panel(int& px, int& py, int& pw, int& ph) const;
     void set_autoplay(bool v) { settings.autoplay = v; }
     void set_difficulty(int d) { settings.difficulty = clampi(d, 0, 2); }
     int state_id() const { return (int)state; }
@@ -95,6 +98,10 @@ private:
     void draw_results(Frame& fb);
     void draw_settings(Frame& fb);
     void draw_help(Frame& fb);
+    void draw_url(Frame& fb);
+    void draw_video_frame(Frame& fb);
+    void start_youtube();
+    void stop_video();
     void draw_center_panel(Frame& fb, double song_time);
     void layout(Frame* fb);
 
@@ -115,6 +122,14 @@ private:
     std::string base_dir;
     std::string status_msg;
     double status_until = 0;
+
+    // youtube
+    std::string url_text;
+    std::string url_status;
+    VideoJob job;
+    bool video_active = false;
+    void* video_child = nullptr;
+    double last_video_pos = 0;
 
     // loading
     float load_progress = 0;

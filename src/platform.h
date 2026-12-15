@@ -35,6 +35,10 @@ void audio_volume(int pct);
 
 // window
 void set_title(const std::string& t);
+std::string clipboard_text();
+void* create_child(int x, int y, int w, int h);
+void move_child(void* win, int x, int y, int w, int h);
+void destroy_child(void* h);
 void toggle_fullscreen();
 bool fullscreen();
 

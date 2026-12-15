@@ -88,6 +88,10 @@ double audio_pos() {
 void audio_volume(int pct) { g_volume = pct; }
 
 void set_title(const std::string&) {}
+std::string clipboard_text() { return std::string(); }
+void* create_child(int, int, int, int) { return nullptr; }
+void move_child(void*, int, int, int, int) {}
+void destroy_child(void*) {}
 void toggle_fullscreen() {}
 bool fullscreen() { return false; }
 

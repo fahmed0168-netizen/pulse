@@ -263,6 +263,36 @@ std::vector<std::string> list_dir(const std::string& path) {
 
 void set_title(const std::string& t) { SetWindowTextA(g_hwnd, t.c_str()); }
 
+std::string clipboard_text() {
+    std::string out;
+    if (!OpenClipboard(g_hwnd)) return out;
+    HANDLE h = GetClipboardData(CF_TEXT);
+    if (h) {
+        const char* p = (const char*)GlobalLock(h);
+        if (p) {
+            out = p;
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    while (!out.empty() && (out.back() == '\r' || out.back() == '\n' || out.back() == ' ')) out.pop_back();
+    return out;
+}
+
+void* create_child(int x, int y, int w, int h) {
+    HWND c = CreateWindowExA(0, "STATIC", "", WS_CHILD | WS_VISIBLE, x, y, w, h, g_hwnd, nullptr,
+                             GetModuleHandle(nullptr), nullptr);
+    return (void*)c;
+}
+
+void move_child(void* win, int x, int y, int w, int h) {
+    if (win) SetWindowPos((HWND)win, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void destroy_child(void* hh) {
+    if (hh) DestroyWindow((HWND)hh);
+}
+
 void toggle_fullscreen() { apply_style(!g_fullscreen); }
 
 bool fullscreen() { return g_fullscreen; }
