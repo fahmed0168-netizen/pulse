@@ -10,12 +10,16 @@ struct SongEntry {
     std::string path;
     std::string name;
     double bpm = 0;
+    float stars = 0;
     bool have_analysis = false;
     Analysis analysis;
 };
 
 struct Settings {
     int difficulty = 1;
+    int lanes = 4;              // 4K or 7K
+    bool downscroll = true;     // notes fall onto the line
+    int key[7] = {0x44, 0x46, 0x4A, 0x4B, 0x20, 0x53, 0x4C};  // D F J K / S D F SPACE J K L
     double offset_ms = 0;     // positive = notes later
     double scroll_speed = 1.0;
     int volume = 80;
@@ -26,9 +30,13 @@ struct Settings {
 
 struct NoteState {
     double t = 0;
+    double end = 0;      // hold end, 0 for taps
     int lane = 0;
     float strength = 0;
-    int judge = 0;  // 0 pending, 1 perfect, 2 good, 3 bad, 4 miss
+    int judge = 0;       // 0 pending, 1=300, 2=100, 3=50, 4=miss
+    int tail_judge = 0;  // holds only
+    bool holding = false;
+    bool is_hold() const { return end > t + 0.12; }
 };
 
 struct Particle {
@@ -51,6 +59,7 @@ enum GameState {
     ST_RESULTS,
     ST_SETTINGS,
     ST_HELP,
+    ST_BIND,
 };
 
 class Game {
@@ -71,9 +80,12 @@ public:
     void (*yield_hook)(Game&) = nullptr;
 
     void panel(int& px, int& py, int& pw, int& ph) const;
+    int lane_for_key(int vk) const;
+    float lane_x(int lane) const;
     void set_autoplay(bool v) { settings.autoplay = v; }
     void set_difficulty(int d) { settings.difficulty = clampi(d, 0, 2); }
     int state_id() const { return (int)state; }
+    void set_lanes(int n) { settings.lanes = n; layout(nullptr); }
     std::string stats_line() const;
 
 private:
@@ -88,7 +100,7 @@ private:
     void spawn_hit(int lane, u32 col, float x, float y, bool strong);
     void add_popup(const char* text, u32 col);
     void draw_stage(Frame& fb);
-    void draw_lanes(Frame& fb, bool player_side);
+    void draw_lanes(Frame& fb);
     void draw_notes(Frame& fb);
     void draw_receptors(Frame& fb);
     void draw_hud(Frame& fb);
@@ -99,6 +111,7 @@ private:
     void draw_settings(Frame& fb);
     void draw_help(Frame& fb);
     void draw_url(Frame& fb);
+    void draw_bind(Frame& fb);
     void draw_video_frame(Frame& fb);
     void start_youtube();
     void stop_video();
@@ -136,7 +149,12 @@ private:
     std::string load_msg;
     int pending_song = -1;
 
-    // play
+    // play (osu!mania style: one field)
+    int bind_lane = 0;
+    std::vector<float> hit_errors;   // ms, most recent last
+    double err_sum = 0;
+    int err_count = 0;
+    int n300 = 0, n100 = 0, n50 = 0, n_miss2 = 0, tail_total = 0;
     Chart chart;
     std::vector<NoteState> player_notes;
     std::vector<NoteState> opp_notes;
@@ -151,9 +169,9 @@ private:
     bool failed = false;
     double anim_time = 0;
     float beat_pulse = 0;
-    float lane_flash[4] = {0, 0, 0, 0};
-    float opp_flash[4] = {0, 0, 0, 0};
-    bool lane_held[4] = {false, false, false, false};
+    float lane_flash[7] = {0, 0, 0, 0, 0, 0, 0};
+    float opp_flash[7] = {0, 0, 0, 0, 0, 0, 0};
+    bool lane_held[7] = {false, false, false, false, false, false, false};
     std::vector<Particle> parts;
     std::vector<Popup> popups;
     std::string song_title;

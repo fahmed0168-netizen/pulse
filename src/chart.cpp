@@ -240,6 +240,26 @@ Analysis analyze_audio(const std::vector<float>& mono, int sr, ProgressFn progre
         a.onsets.push_back(o);
     }
 
+    // how long the energy stays up after each hit -> hold notes later
+    {
+        std::vector<float> smooth(nframes, 0.f);
+        for (int f = 0; f < nframes; f++) {
+            float a = rms[std::max(0, f - 1)], b = rms[f], c = rms[std::min(nframes - 1, f + 1)];
+            smooth[f] = (a + b + c) / 3.0f;
+        }
+        for (auto& o : a.onsets) {
+            int f0 = clampi((int)(o.t * fps), 0, nframes - 1);
+            float ref = 0;
+            for (int i = f0; i < std::min(nframes, f0 + 6); i++) ref = std::max(ref, smooth[i]);
+            if (ref <= 1e-4f) continue;
+            float floorv = ref * 0.45f;
+            int f1 = f0 + 4;
+            int limit = std::min(nframes, f0 + (int)(2.0 * fps));
+            while (f1 < limit && smooth[f1] > floorv) f1++;
+            o.sustain = (float)((f1 - f0) / fps);
+        }
+    }
+
     if (progress) progress(0.88f, "estimating tempo");
 
     // tempo from autocorrelation of the onset envelope, with a 120 BPM prior
@@ -387,6 +407,7 @@ Chart build_chart(const Analysis& a, int diff) {
         Note n;
         n.t = q;
         n.strength = o.strength;
+        if (o.sustain > 0.28f) n.end = q + std::min((double)o.sustain, 2.5);
         if (o.strength < thresh || (lastT >= 0 && q - lastT < minGap)) {
             dropped.push_back(n);
             centsDropped.push_back(o.centroid);
@@ -462,8 +483,8 @@ Chart build_chart(const Analysis& a, int diff) {
 bool save_analysis(const std::string& path, const Analysis& a) {
     FILE* f = fopen(path.c_str(), "wb");
     if (!f) return false;
-    fprintf(f, "PULSEANALYSIS 1\n%.6f %.6f %.6f\n%d\n", a.bpm, a.offset, a.duration, (int)a.onsets.size());
-    for (auto& o : a.onsets) fprintf(f, "%.6f %.4f %.4f\n", o.t, o.strength, o.centroid);
+    fprintf(f, "PULSEANALYSIS 2\n%.6f %.6f %.6f\n%d\n", a.bpm, a.offset, a.duration, (int)a.onsets.size());
+    for (auto& o : a.onsets) fprintf(f, "%.6f %.4f %.4f %.4f\n", o.t, o.strength, o.centroid, o.sustain);
     fclose(f);
     return true;
 }
@@ -477,9 +498,9 @@ bool load_analysis(const std::string& path, Analysis& a) {
         return false;
     }
     int ver = 0;
-    if (fscanf(f, "%d", &ver) != 1) {
+    if (fscanf(f, "%d", &ver) != 1 || ver != 2) {
         fclose(f);
-        return false;
+        return false;  // old format: re-analyse rather than guess
     }
     int n = 0;
     if (fscanf(f, "%lf %lf %lf", &a.bpm, &a.offset, &a.duration) != 3) {
@@ -493,11 +514,25 @@ bool load_analysis(const std::string& path, Analysis& a) {
     a.sr = ASR;
     a.onsets.resize((size_t)n);
     for (int i = 0; i < n; i++) {
-        if (fscanf(f, "%lf %f %f", &a.onsets[i].t, &a.onsets[i].strength, &a.onsets[i].centroid) != 3) {
+        a.onsets[i].sustain = 0;
+        if (fscanf(f, "%lf %f %f %f", &a.onsets[i].t, &a.onsets[i].strength, &a.onsets[i].centroid,
+                   &a.onsets[i].sustain) < 3) {
             a.onsets.resize((size_t)i);
             break;
         }
     }
     fclose(f);
     return !a.onsets.empty();
+}
+
+// A rough star rating in the spirit of osu!: density and lane count, capped.
+float chart_stars(const Chart& c, int lanes) {
+    if (c.duration < 1 || c.player.empty()) return 0;
+    double notes = 0;
+    for (auto& n : c.player) notes += n.is_hold() ? 1.6 : 1.0;
+    double nps = notes / c.duration;
+    float stars = (float)(1.2 + nps * 1.55 + (lanes - 4) * 0.35);
+    if (stars < 1.0f) stars = 1.0f;
+    if (stars > 9.9f) stars = 9.9f;
+    return stars;
 }

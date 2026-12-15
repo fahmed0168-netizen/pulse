@@ -7,6 +7,7 @@ struct Onset {
     double t = 0;          // seconds
     float strength = 0;    // 0..1 relative to the loudest onset
     float centroid = 0;    // spectral centroid 0..1 (brightness)
+    float sustain = 0;     // seconds the energy stays up after the hit
 };
 
 struct Analysis {
@@ -19,8 +20,10 @@ struct Analysis {
 
 struct Note {
     double t = 0;
+    double end = 0;   // > t for hold notes
     int lane = 0;
     float strength = 0;
+    bool is_hold() const { return end > t + 0.12; }
 };
 
 struct Chart {
@@ -43,6 +46,7 @@ typedef std::function<void(float, const char*)> ProgressFn;
 // mono samples at any sr; analysis resamples internally to 22050
 Analysis analyze_audio(const std::vector<float>& mono, int sr, ProgressFn progress = nullptr);
 Chart build_chart(const Analysis& a, int difficulty);
+float chart_stars(const Chart& c, int lanes);
 const char* difficulty_name(int d);
 
 bool save_analysis(const std::string& path, const Analysis& a);

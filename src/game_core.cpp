@@ -1,4 +1,4 @@
-// game_core.cpp - state machine, song loading, input, scoring
+// game_core.cpp - state machine, song loading, input, osu!mania scoring
 #include "game.h"
 #include "gfx.h"
 #include "keys.h"
@@ -9,8 +9,14 @@
 #include <cstdio>
 #include <cstring>
 
-// small log next to the settings, so a failure on a machine I cannot test is
-// at least diagnosable afterwards
+// osu!mania style hit windows (OD8): 300 / 100 / 50, then miss
+static const double W300 = 0.040;
+static const double W100 = 0.073;
+static const double W50 = 0.103;
+
+static const u32 LANE_COL[7] = {rgb(255, 255, 255), rgb(120, 210, 255), rgb(255, 120, 200), rgb(255, 210, 110),
+                                rgb(150, 255, 160), rgb(190, 150, 255), rgb(255, 160, 120)};
+
 static void plog(const char* fmt, ...) {
     static std::string path;
     if (path.empty()) path = plat::save_dir() + "/pulse.log";
@@ -24,28 +30,18 @@ static void plog(const char* fmt, ...) {
     fclose(f);
 }
 
-static const u32 LANE_COL[4] = {rgb(255, 62, 148), rgb(58, 196, 255), rgb(140, 240, 92), rgb(255, 172, 56)};
-
-static int lane_for_key(int vk) {
-    switch (vk) {
-        case KEY_LEFT:
-        case KEY_D: return 0;
-        case KEY_DOWN:
-        case KEY_F: return 1;
-        case KEY_UP:
-        case KEY_J: return 2;
-        case KEY_RIGHT:
-        case KEY_K: return 3;
-        default: return -1;
-    }
-}
-
 static std::string strip_ext(const std::string& p) {
     size_t s = p.find_last_of("/\\");
     std::string base = s == std::string::npos ? p : p.substr(s + 1);
     size_t d = base.find_last_of('.');
     if (d != std::string::npos) base = base.substr(0, d);
     return base;
+}
+
+int Game::lane_for_key(int vk) const {
+    for (int i = 0; i < settings.lanes; i++)
+        if (settings.key[i] == vk) return i;
+    return -1;
 }
 
 void Game::init(int w, int h) {
@@ -70,22 +66,31 @@ void Game::resize(int w, int h) {
     }
 }
 
+// the video / visualiser panel sits in the top-left corner so it never covers
+// the 4K field, which runs down the middle
+void Game::panel(int& px, int& py, int& pw, int& ph) const {
+    px = (int)(W * 0.035f);
+    pw = (int)(W * 0.20f);
+    py = (int)(H * 0.18f);
+    ph = (int)(H * 0.34f);
+}
+
 void Game::layout(Frame* fb) {
     scale = H / 720.0f;
     if (scale < 0.55f) scale = 0.55f;
-    laneW = 92.0f * scale;
-    laneGap = 10.0f * scale;
-    playerCx = W * 0.755f;
-    oppCx = W * 0.245f;
-    receptorY = H * 0.135f;
-    pps = (float)H * 0.60f * (float)settings.scroll_speed;
+    settings.lanes = 4;
+    laneW = 96.0f * scale;
+    laneGap = 4.0f * scale;
+    playerCx = W * 0.5f;
+    oppCx = W * 0.5f;
+    receptorY = settings.downscroll ? H * 0.845f : H * 0.155f;
+    pps = (float)H * 0.62f * (float)settings.scroll_speed;
 }
 
-void Game::panel(int& px, int& py, int& pw, int& ph) const {
-    px = (int)(W * 0.5f - W * 0.095f);
-    pw = (int)(W * 0.19f);
-    py = (int)(H * 0.16f);
-    ph = (int)(H * 0.44f);
+float Game::lane_x(int lane) const {
+    float total = settings.lanes * laneW + (settings.lanes - 1) * laneGap;
+    float left = playerCx - total * 0.5f;
+    return left + lane * (laneW + laneGap) + laneW * 0.5f;
 }
 
 // ---------------------------------------------------------------- songs
@@ -102,18 +107,19 @@ void Game::scan_songs() {
         SongEntry s;
         s.path = dir + "/" + f;
         s.name = strip_ext(f);
+        // cached analysis gives us the BPM and a star rating before playing
+        Analysis a;
+        std::string apath = plat::save_dir() + "/charts/" + s.name + ".panalysis";
+        if (load_analysis(apath, a)) {
+            s.have_analysis = true;
+            s.analysis = a;
+            s.bpm = a.bpm;
+            Chart c = build_chart(a, settings.difficulty);
+            s.stars = chart_stars(c, settings.lanes);
+        }
         songs.push_back(s);
     }
     if (sel >= (int)songs.size()) sel = songs.empty() ? 0 : (int)songs.size() - 1;
-}
-
-static std::string analysis_path(const SongEntry& s) {
-    std::string dir = plat::save_dir() + "/charts";
-    plat::make_dir(dir);
-    std::string name = s.name;
-    for (auto& c : name)
-        if (c == '/' || c == '\\' || c == ':') c = '_';
-    return dir + "/" + name + ".panalysis";
 }
 
 void Game::start_song(int index) {
@@ -136,10 +142,9 @@ void Game::start_song(int index) {
     if (yield_hook) yield_hook(*this);
 
     const AudioData& ad = plat::audio_data();
-    std::string apath = analysis_path(songs[index]);
+    std::string apath = plat::save_dir() + "/charts/" + songs[index].name + ".panalysis";
     Analysis a;
-    bool ok = load_analysis(apath, a);
-    if (!ok || fabs(a.duration - ad.duration) > 1.0) {
+    if (!load_analysis(apath, a) || fabs(a.duration - ad.duration) > 1.0) {
         load_progress = 0.15f;
         load_msg = "analysing audio";
         if (yield_hook) yield_hook(*this);
@@ -160,12 +165,8 @@ void Game::start_song(int index) {
     songs[index].analysis = a;
     songs[index].have_analysis = true;
     songs[index].bpm = a.bpm;
-
-    load_progress = 0.98f;
-    load_msg = "building chart";
-    if (yield_hook) yield_hook(*this);
-
     chart = build_chart(a, settings.difficulty);
+    songs[index].stars = chart_stars(chart, settings.lanes);
     song_title = songs[index].name;
     if (chart.player.size() < 8) {
         status_msg = "that chart came out too sparse to play";
@@ -183,28 +184,29 @@ void Game::begin_play() {
     for (auto& n : chart.player) {
         NoteState s;
         s.t = n.t;
+        s.end = n.end;
         s.lane = n.lane;
         s.strength = n.strength;
         player_notes.push_back(s);
-    }
-    for (auto& n : chart.opponent) {
-        NoteState s;
-        s.t = n.t;
-        s.lane = n.lane;
-        s.strength = n.strength;
-        opp_notes.push_back(s);
     }
     player_cursor = 0;
     opp_cursor = 0;
     score = 0;
     combo = 0;
     max_combo = 0;
+    n300 = n100 = n50 = n_miss2 = 0;
     n_perfect = n_good = n_bad = n_miss = 0;
-    health = 50;
+    tail_total = 0;
+    for (auto& n : player_notes)
+        if (n.is_hold()) tail_total++;
+    hit_errors.clear();
+    err_sum = 0;
+    err_count = 0;
+    health = 100;
     failed = false;
     parts.clear();
     popups.clear();
-    for (int i = 0; i < 4; i++) lane_flash[i] = opp_flash[i] = 0;
+    for (int i = 0; i < 7; i++) lane_flash[i] = opp_flash[i] = 0;
     song_time = 0;
     playing = true;
     if (!video_active) {
@@ -243,12 +245,13 @@ void Game::save_settings() {
     FILE* f = fopen(p.c_str(), "wb");
     if (!f) return;
     fprintf(f, "difficulty %d\n", settings.difficulty);
+    fprintf(f, "lanes %d\n", settings.lanes);
+    fprintf(f, "downscroll %d\n", settings.downscroll ? 1 : 0);
     fprintf(f, "offset_ms %.2f\n", settings.offset_ms);
     fprintf(f, "scroll_speed %.2f\n", settings.scroll_speed);
     fprintf(f, "volume %d\n", settings.volume);
-    fprintf(f, "width %d\n", settings.width);
-    fprintf(f, "height %d\n", settings.height);
-    fprintf(f, "fullscreen %d\n", settings.fullscreen ? 1 : 0);
+    fprintf(f, "keys %d %d %d %d %d %d %d\n", settings.key[0], settings.key[1], settings.key[2], settings.key[3],
+            settings.key[4], settings.key[5], settings.key[6]);
     fclose(f);
 }
 
@@ -258,12 +261,20 @@ void Game::load_settings() {
     if (!f) return;
     char key[64];
     double val = 0;
-    while (fscanf(f, "%63s %lf", key, &val) == 2) {
+    while (fscanf(f, "%63s", key) == 1) {
+        if (!strcmp(key, "keys")) {
+            int k[7];
+            if (fscanf(f, "%d %d %d %d %d %d %d", &k[0], &k[1], &k[2], &k[3], &k[4], &k[5], &k[6]) == 7)
+                for (int i = 0; i < 7; i++) settings.key[i] = k[i];
+            continue;
+        }
+        if (fscanf(f, "%lf", &val) != 1) break;
         if (!strcmp(key, "difficulty")) settings.difficulty = clampi((int)val, 0, 2);
+        else if (!strcmp(key, "lanes")) settings.lanes = 4;  // 4K only
+        else if (!strcmp(key, "downscroll")) settings.downscroll = val != 0;
         else if (!strcmp(key, "offset_ms")) settings.offset_ms = val;
         else if (!strcmp(key, "scroll_speed")) settings.scroll_speed = clampf((float)val, 0.5f, 2.5f);
         else if (!strcmp(key, "volume")) settings.volume = clampi((int)val, 0, 100);
-        else if (!strcmp(key, "fullscreen")) settings.fullscreen = val != 0;
     }
     fclose(f);
 }
@@ -272,11 +283,8 @@ void Game::load_settings() {
 
 void Game::update(double dt) {
     anim_time += dt;
-    if (state == ST_PLAY) {
-        update_play(dt);
-    }
-    // decay effects in every state so the menu stays calm
-    for (int i = 0; i < 4; i++) {
+    if (state == ST_PLAY) update_play(dt);
+    for (int i = 0; i < 7; i++) {
         lane_flash[i] = std::max(0.f, lane_flash[i] - (float)dt * 5.0f);
         opp_flash[i] = std::max(0.f, opp_flash[i] - (float)dt * 5.0f);
     }
@@ -318,31 +326,38 @@ void Game::update_play(double dt) {
     if (t < 0) t = 0;
     song_time = t;
     beat_pulse = std::max(0.f, beat_pulse - (float)dt * 4.5f);
+    // mania-style life: it always drains, hits give some back, misses hurt
+    health -= (float)dt * 2.6f;
+    if (health < 0) health = 0;
 
-    // opponent notes fire on their own
-    while (opp_cursor < opp_notes.size() && opp_notes[opp_cursor].t <= song_time) {
-        int lane = opp_notes[opp_cursor].lane;
-        opp_flash[lane] = 1.0f;
-        opp_notes[opp_cursor].judge = 1;
-        opp_cursor++;
-    }
     if (settings.autoplay) {
         for (size_t i = 0; i < player_notes.size(); i++) {
             NoteState& n = player_notes[i];
             if (n.judge == 0 && song_time >= n.t - 0.001) hit_lane(n.lane, song_time);
+            if (n.is_hold() && n.holding && song_time >= n.end) {
+                n.tail_judge = 1;
+                n.holding = false;
+                n300++;
+            }
             if (n.t > song_time + 1.0) break;
         }
     }
-    // misses
+    // notes that went past the line unjudged
     for (size_t i = 0; i < player_notes.size(); i++) {
         NoteState& n = player_notes[i];
-        if (n.judge != 0) continue;
-        if (n.t < song_time - 0.150) {
+        if (n.judge == 0 && n.t < song_time - W50) {
             n.judge = 4;
-            n_miss++;
+            n_miss2++;
             combo = 0;
-            health -= 6.0f;
+            health = std::max(0.f, health - 8.0f);
             add_popup("MISS", rgb(255, 90, 90));
+        }
+        if (n.is_hold() && n.judge == 1 && n.holding && song_time > n.end + W50) {
+            n.holding = false;
+            n.tail_judge = 4;
+            combo = 0;
+            health = std::max(0.f, health - 5.0f);
+            add_popup("MISS", rgb(255, 120, 90));
         }
         if (n.t > song_time + 1.0) break;
     }
@@ -351,7 +366,8 @@ void Game::update_play(double dt) {
         finish_song(true);
         return;
     }
-    if (song_time > chart.duration - 0.05 || (player_cursor >= player_notes.size() && song_time > 1.0)) {
+    if (song_time > chart.duration - 0.05 || (song_time > 1.0 && player_cursor >= player_notes.size() &&
+                                              player_notes.back().t < song_time - 2.0)) {
         finish_song(false);
         return;
     }
@@ -360,6 +376,21 @@ void Game::update_play(double dt) {
 // ---------------------------------------------------------------- input
 
 void Game::key_down(int vk) {
+    if (state == ST_BIND) {
+        if (vk == KEY_ESC) {
+            save_settings();
+            state = ST_SETTINGS;
+            return;
+        }
+        settings.key[bind_lane] = vk;
+        bind_lane++;
+        if (bind_lane >= settings.lanes) {
+            save_settings();
+            bind_lane = 0;
+            state = ST_SETTINGS;
+        }
+        return;
+    }
     if (state == ST_PLAY) {
         if (vk == KEY_ESC) {
             playing = false;
@@ -404,18 +435,26 @@ void Game::key_down(int vk) {
             save_settings();
             layout(nullptr);
             build_stage();
+            scan_songs();
             state = ST_MENU;
             return;
         }
         if (vk == KEY_UP) settings_row = (settings_row + 5) % 6;
         if (vk == KEY_DOWN) settings_row = (settings_row + 1) % 6;
+        if (vk == KEY_K) {
+            bind_lane = 0;
+            state = ST_BIND;
+            return;
+        }
         int d = (vk == KEY_RIGHT) ? 1 : (vk == KEY_LEFT ? -1 : 0);
         if (d) {
             if (settings_row == 0) settings.offset_ms = clampf((float)(settings.offset_ms + d * 5.0), -300, 300);
             if (settings_row == 1) settings.scroll_speed = clampf((float)(settings.scroll_speed + d * 0.05f), 0.5f, 2.5f);
             if (settings_row == 2) settings.volume = clampi(settings.volume + d * 5, 0, 100);
             if (settings_row == 3) settings.difficulty = clampi(settings.difficulty + d, 0, 2);
+            if (settings_row == 4) settings.downscroll = !settings.downscroll;
             layout(nullptr);
+            build_stage();
             save_settings();
         }
         return;
@@ -437,8 +476,14 @@ void Game::key_down(int vk) {
     if (state == ST_MENU) {
         if (vk == KEY_UP && !songs.empty()) sel = (sel + (int)songs.size() - 1) % (int)songs.size();
         if (vk == KEY_DOWN && !songs.empty()) sel = (sel + 1) % (int)songs.size();
-        if (vk == KEY_LEFT) settings.difficulty = clampi(settings.difficulty - 1, 0, 2);
-        if (vk == KEY_RIGHT) settings.difficulty = clampi(settings.difficulty + 1, 0, 2);
+        if (vk == KEY_LEFT) {
+            settings.difficulty = clampi(settings.difficulty - 1, 0, 2);
+            scan_songs();
+        }
+        if (vk == KEY_RIGHT) {
+            settings.difficulty = clampi(settings.difficulty + 1, 0, 2);
+            scan_songs();
+        }
         if (vk == KEY_ENTER || vk == KEY_SPACE) {
             if (!songs.empty()) start_song(sel);
         }
@@ -456,7 +501,20 @@ void Game::key_down(int vk) {
 
 void Game::key_up(int vk) {
     int lane = lane_for_key(vk);
-    if (lane >= 0) lane_held[lane] = false;
+    if (lane < 0 || state != ST_PLAY) return;
+    lane_held[lane] = false;
+    // releasing early on a hold loses the tail
+    for (size_t i = 0; i < player_notes.size(); i++) {
+        NoteState& n = player_notes[i];
+        if (n.lane != lane || !n.holding) continue;
+        if (song_time < n.end - W50) {
+            n.holding = false;
+            n.tail_judge = 4;
+            combo = 0;
+            add_popup("MISS", rgb(255, 140, 100));
+        }
+        break;
+    }
 }
 
 void Game::mouse_move(int x, int y) {
@@ -468,18 +526,17 @@ void Game::mouse_down(int x, int y) {
     mouseX = x;
     mouseY = y;
     if (state == ST_MENU) {
-        for (int i = 0; i < song_rect_count; i++) {
+        for (int i = 0; i < song_rect_count; i++)
             if (song_rects[i].contains(x, y)) {
                 sel = i;
                 return;
             }
-        }
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 3; i++)
             if (diff_rects[i].contains(x, y)) {
                 settings.difficulty = i;
+                scan_songs();
                 return;
             }
-        }
         if (btn_play.contains(x, y) && !songs.empty()) {
             start_song(sel);
             return;
@@ -494,22 +551,27 @@ void Game::mouse_down(int x, int y) {
         }
     } else if (state == ST_RESULTS) {
         if (result_rects[0].contains(x, y)) restart();
-        else if (result_rects[1].contains(x, y)) state = ST_MENU;
+        else if (result_rects[1].contains(x, y)) {
+            stop_video();
+            state = ST_MENU;
+        }
     } else if (state == ST_SETTINGS) {
         for (int i = 0; i < settings_rect_count; i++) {
             if (!settings_rects[i].contains(x, y)) continue;
             settings_row = i;
-            // right half increases, left half decreases
             int d = (x > settings_rects[i].x + settings_rects[i].w / 2) ? 1 : -1;
             if (i == 0) settings.offset_ms = clampf((float)(settings.offset_ms + d * 5.0), -300, 300);
             if (i == 1) settings.scroll_speed = clampf((float)(settings.scroll_speed + d * 0.05f), 0.5f, 2.5f);
             if (i == 2) settings.volume = clampi(settings.volume + d * 5, 0, 100);
             if (i == 3) settings.difficulty = clampi(settings.difficulty + d, 0, 2);
-            if (i == 4) {
-                settings.fullscreen = !settings.fullscreen;
-                plat::toggle_fullscreen();
+            if (i == 4) settings.downscroll = !settings.downscroll;
+            if (i == 5) {
+                bind_lane = 0;
+                state = ST_BIND;
+                return;
             }
             layout(nullptr);
+            build_stage();
             save_settings();
             return;
         }
@@ -518,6 +580,7 @@ void Game::mouse_down(int x, int y) {
     } else if (state == ST_PAUSE) {
         if (y > H * 0.62f) {
             plat::audio_stop();
+            stop_video();
             state = ST_MENU;
         }
     }
@@ -533,8 +596,8 @@ void Game::hit_lane(int lane, double st) {
         NoteState& n = player_notes[i];
         if (n.judge != 0 || n.lane != lane) continue;
         double dt = st - n.t;
-        if (dt > 0.16) continue;
-        if (dt < -0.16) break;
+        if (dt > W50) continue;
+        if (dt < -W50) break;
         if (fabs(dt) < fabs(bestDt)) {
             bestDt = dt;
             best = &n;
@@ -542,46 +605,52 @@ void Game::hit_lane(int lane, double st) {
     }
     if (!best) return;
     double ad = fabs(bestDt);
-    int judge = ad <= 0.045 ? 1 : (ad <= 0.090 ? 2 : 3);
+    int judge = ad <= W300 ? 1 : (ad <= W100 ? 2 : 3);
     best->judge = judge;
+    best->holding = best->is_hold();
     lane_flash[lane] = 1.0f;
-    float x = playerCx + (lane - 1.5f) * laneW;
+    float x = lane_x(lane);
+    hit_errors.push_back((float)(bestDt * 1000.0));
+    err_sum += bestDt * 1000.0;
+    err_count++;
+    if (hit_errors.size() > 64) hit_errors.erase(hit_errors.begin());
     if (judge == 1) {
-        score += 350;
-        n_perfect++;
+        n300++;
         combo++;
-        health = std::min(100.f, health + 2.2f);
-        add_popup("PERFECT", rgb(120, 255, 220));
-        spawn_hit(lane, LANE_COL[lane], x, receptorY, true);
+        health = std::min(100.f, health + 1.5f);
+        add_popup("300", rgb(120, 255, 220));
+        spawn_hit(lane, LANE_COL[lane % 7], x, receptorY, true);
     } else if (judge == 2) {
-        score += 200;
-        n_good++;
+        n100++;
         combo++;
-        health = std::min(100.f, health + 1.0f);
-        add_popup("GOOD", rgb(150, 220, 255));
-        spawn_hit(lane, LANE_COL[lane], x, receptorY, false);
+        health = std::min(100.f, health + 0.5f);
+        add_popup("100", rgb(150, 220, 255));
+        spawn_hit(lane, LANE_COL[lane % 7], x, receptorY, false);
     } else {
-        score += 100;
-        n_bad++;
+        n50++;
         combo = 0;
-        health = std::max(0.f, health - 1.5f);
-        add_popup("BAD", rgb(255, 190, 110));
-        spawn_hit(lane, LANE_COL[lane], x, receptorY, false);
+        health = std::max(0.f, health - 2.0f);
+        add_popup("50", rgb(255, 190, 110));
+        spawn_hit(lane, LANE_COL[lane % 7], x, receptorY, false);
     }
     if (combo > max_combo) max_combo = combo;
+    double total = 0;
+    for (auto& n : player_notes) total += n.is_hold() ? 2.0 : 1.0;
+    double got = n300 * 1.0 + n100 * (100.0 / 300.0) + n50 * (50.0 / 300.0);
+    score = total > 0 ? 1000000.0 * got / total : 0;
 }
 
 void Game::spawn_hit(int lane, u32 col, float x, float y, bool strong) {
-    int n = strong ? 14 : 8;
+    int n = strong ? 12 : 7;
     for (int i = 0; i < n; i++) {
         Particle p;
         float ang = (float)((rand() % 360) * 3.14159265 / 180.0);
         float sp = (strong ? 200.f : 120.f) * (0.4f + (rand() % 100) / 100.0f);
-        p.x = x + (float)(rand() % 40 - 20);
-        p.y = y + (float)(rand() % 20 - 10);
+        p.x = x + (float)(rand() % 30 - 15);
+        p.y = y + (float)(rand() % 16 - 8);
         p.vx = cosf(ang) * sp;
         p.vy = sinf(ang) * sp - 60.0f;
-        p.maxlife = p.life = strong ? 0.55f : 0.38f;
+        p.maxlife = p.life = strong ? 0.5f : 0.35f;
         p.size = strong ? 4.0f : 3.0f;
         p.col = col;
         parts.push_back(p);
@@ -592,11 +661,24 @@ void Game::add_popup(const char* text, u32 col) {
     Popup p;
     p.text = text;
     p.x = W * 0.5f;
-    p.y = H * 0.665f;
-    p.maxlife = p.life = 0.55f;
+    p.y = settings.downscroll ? H * 0.66f : H * 0.34f;
+    p.maxlife = p.life = 0.45f;
     p.col = col;
     popups.push_back(p);
 }
+
+std::string Game::stats_line() const {
+    double judged = n300 + n100 + n50 + n_miss2;
+    double got = n300 * 1.0 + n100 * (100.0 / 300.0) + n50 * (50.0 / 300.0);
+    double acc = judged > 0 ? got / judged : 0.0;
+    char buf[256];
+    snprintf(buf, sizeof(buf), "state=%d score=%d acc=%.4f combo=%d maxcombo=%d n300=%d n100=%d n50=%d miss=%d health=%.1f notes=%zu holds=%d avg=%.1fms",
+             (int)state, (int)score, acc, combo, max_combo, n300, n100, n50, n_miss2, health, player_notes.size(),
+             tail_total, err_count ? err_sum / err_count : 0.0);
+    return std::string(buf);
+}
+
+// ---------------------------------------------------------------- youtube
 
 void Game::stop_video() {
     if (video_child) {
@@ -610,7 +692,7 @@ void Game::stop_video() {
 
 void Game::start_youtube() {
     if (url_text.empty()) {
-        url_status = "paste a YouTube link first (Ctrl+V in the menu)";
+        url_status = "paste a YouTube link first (Y in the menu, V here)";
         return;
     }
     std::string detail;
@@ -645,8 +727,8 @@ void Game::start_youtube() {
         return;
     }
     const AudioData& ad = plat::audio_data();
-    std::string apath = plat::save_dir() + "/charts/" + (job.id.empty() ? std::string("video") : job.id) + ".panalysis";
     plat::make_dir(plat::save_dir() + "/charts");
+    std::string apath = plat::save_dir() + "/charts/" + (job.id.empty() ? std::string("video") : job.id) + ".panalysis";
     Analysis a;
     if (!load_analysis(apath, a) || fabs(a.duration - ad.duration) > 1.0) {
         a = analyze_audio(ad.mono, ad.sr, [this](float p, const char* msg) {
@@ -677,7 +759,6 @@ void Game::start_youtube() {
         std::string why = vid::player_last_error();
         plog("video failed: %s", why.c_str());
         stop_video();
-        // still playable: the WAV is already open, so run it audio-only
         url_status = "video failed (" + why + "), playing the audio only";
         video_active = false;
         begin_play();
@@ -685,14 +766,4 @@ void Game::start_youtube() {
     }
     plog("video ok: %s", job.mp4.c_str());
     begin_play();
-}
-
-std::string Game::stats_line() const {
-    int total = n_perfect + n_good + n_bad + n_miss;
-    double acc = total ? (n_perfect * 1.0 + n_good * 0.75 + n_bad * 0.4) / total : 0.0;
-    char buf[256];
-    snprintf(buf, sizeof(buf), "state=%d score=%d acc=%.3f combo=%d maxcombo=%d p=%d g=%d b=%d m=%d health=%.1f notes=%zu",
-             (int)state, (int)score, acc, combo, max_combo, n_perfect, n_good, n_bad, n_miss, health,
-             player_notes.size());
-    return std::string(buf);
 }
